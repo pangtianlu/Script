@@ -1,0 +1,115 @@
+# Keep this fork in sync with githubdulong/Script (daily + manual).
+# Merges upstream master into the fork when upstream changed, rebuilds siri-llm with SCRIPT_BASE pointing to this fork,
+# runs npm test, and only pushes if everything passes. On a failure it opens/updates an issue and pushes nothing.
+name: sync-upstream
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository != 'githubdulong/Script'
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM: githubdulong/Script
+      BRANCH: master
+      GH_TOKEN: ${{ github.token }}
+      SCRIPT_BASE: https://raw.githubusercontent.com/${{ github.repository }}/master/BabyBackup/siri-llm/dist
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        id: fetch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/$UPSTREAM.git"
+          git fetch upstream "$BRANCH"
+          if git merge-base --is-ancestor "upstream/$BRANCH" HEAD; then
+            echo "Upstream has nothing new."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge upstream
+        id: merge
+        if: steps.fetch.outputs.changed == 'true'
+        continue-on-error: true
+        run: |
+          if ! git merge --no-edit "upstream/$BRANCH"; then
+            # generated files (dist, module files) get rebuilt below, so any conflict there is fine
+            bad=0
+            for f in $(git diff --name-only --diff-filter=U); do
+              case "$f" in
+                BabyBackup/siri-llm/dist/*|BabyBackup/siri-llm/Siri.LLM.*) git checkout --ours -- "$f"; git add "$f" ;;
+                *) echo "Real conflict in $f"; bad=1 ;;
+              esac
+            done
+            if [ "$bad" = 1 ]; then
+              git merge --abort
+              exit 1
+            fi
+            git commit --no-edit
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.fetch.outputs.changed == 'true' && steps.merge.outcome == 'success'
+        with:
+          node-version: 22
+
+      - name: Build and test siri-llm
+        id: test
+        if: steps.fetch.outputs.changed == 'true' && steps.merge.outcome == 'success'
+        continue-on-error: true
+        working-directory: BabyBackup/siri-llm
+        run: |
+          npm ci
+          npm run build
+          npm test
+          if LC_ALL=C grep -qP '[^\x00-\x7F]' dist/*.js; then echo "dist is not pure ASCII"; exit 1; fi
+
+      - name: Push
+        if: steps.fetch.outputs.changed == 'true' && steps.merge.outcome == 'success' && steps.test.outcome == 'success'
+        run: |
+          git add -A BabyBackup/siri-llm
+          if ! git diff --cached --quiet; then
+            git commit -m "siri-llm: rebuild after upstream sync"
+          fi
+          git push origin HEAD:"$BRANCH"
+
+      - name: Report failure in an issue
+        if: steps.fetch.outputs.changed == 'true' && (steps.merge.outcome != 'success' || steps.test.outcome != 'success')
+        run: |
+          if [ "${{ steps.merge.outcome }}" != "success" ]; then
+            what="Merging upstream/$BRANCH conflicted in a non-generated file."
+          else
+            what="Merge was clean but the siri-llm build / npm test failed."
+          fi
+          body="$what
+
+          Nothing was pushed. Upstream head: $(git rev-parse --short "upstream/$BRANCH")
+          Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          Fix by merging upstream/$BRANCH by hand, then re-run the workflow."
+          title="Upstream sync failed"
+          num=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --repo "${{ github.repository }}" --body "$body"
+          else
+            gh issue create --repo "${{ github.repository }}" --title "$title" --body "$body"
+          fi
+          exit 1
