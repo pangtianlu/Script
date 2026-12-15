@@ -1,4 +1,150 @@
-[... earlier output omitted: 147 lines, 7813 characters dropped from the start ...]
+/**
+ * 设置面板的网页端程序。它在手机的浏览器里运行，不在 Surge 里运行。
+ *
+ * 页面把这个函数的源码（toString）原样放进 <script>，所以它必须自给自足：
+ * 不能引用本文件以外的任何变量、函数或模块，源码里也不能出现 </script 和 <!--。
+ * 界面一律用 textContent / 文本节点生成（见 h），不用 innerHTML：
+ * 服务商返回的模型名、错误说明、模型的回答都是外面来的文字，不能当成网页代码。
+ *
+ * 界面是一个「应用壳」：手机上底部是标签栏，宽屏上左边是侧栏；五个页面——概览、模型、提示词、接管、设置。
+ * 只画当前这个页面的卡片；换页面不会丢失已经填的内容（它们都在 draft 里）。
+ * 数据流：打开页面 → api("state") 取回当前设置 → 用户的修改先存进 draft（草稿）→
+ * 「测试」「选择模型」把草稿一起交给 Surge 试用 → 点「保存」才真正写入。
+ *
+ * @param {{token:string,app?:string}} boot 页面启动时由服务端传入的信息（访问令牌；运行在哪个代理工具里，没传就当 Surge）
+ */
+export function client(boot) {
+	"use strict";
+
+	const SEP = " · ";
+	const SVG_NS = "http://www.w3.org/2000/svg";
+	const app = document.getElementById("app");
+	const layer = document.getElementById("layer");
+	const tool = boot.app || "Surge";
+	/** 面板之外的另一份配置：Surge 的模块参数、Loon 的插件参数；Stash 和 Quantumult X 没有，退回内置默认值 */
+	const source = { Surge: { name: "模块参数", reset: "改用 Surge 模块参数里填的值" }, Loon: { name: "插件参数", reset: "改用 Loon 插件参数里填的值" } }[tool] || { name: "默认值", reset: "恢复成默认值" };
+
+	/** 服务端的最新数据（设置、服务商清单、接管项、统计、请求记录、运行状态） */
+	let view = null;
+	/** 改过但还没保存的项：名称 → 文字。密钥项为空字符串表示「要清除」 */
+	let draft = {};
+	let saving = false;
+	let toastTimer = 0;
+	/** 只属于界面的临时状态 */
+	const ui = { page: "overview", open: {}, promptMode: {}, testText: "", testResult: null, testBusy: false, drawText: "", drawResult: null, drawBusy: false, balanceBusy: false, sheet: null };
+
+	/** 要当成元素属性（而不是网页标签属性）来设置的几项，它们的当前值和用户的操作有关 */
+	const LIVE = new Set(["value", "disabled", "selected"]);
+
+	/**
+	 * 生成一个元素。子元素里的字符串一律变成文本节点（不会被当成网页代码）。
+	 * @param {string} tag 标签名
+	 * @param {object} [props] class、on 开头的事件、value / disabled / selected，其余都按网页标签属性设置；值为 null / false 的忽略
+	 * @param {...unknown} kids 子元素或文字，可以嵌套数组
+	 * @returns {HTMLElement} 元素
+	 */
+	const h = (tag, props, ...kids) => {
+		const node = document.createElement(tag);
+		for (const [name, value] of Object.entries(props || {})) {
+			if (value === undefined || value === null || value === false) continue;
+			if (name === "class") node.className = value;
+			else if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+			else if (LIVE.has(name)) node[name] = value;
+			else node.setAttribute(name, value === true ? "" : String(value));
+		}
+		node.append(...kids.flat(Infinity).filter(kid => kid !== undefined && kid !== null && kid !== false));
+		return node;
+	};
+
+	/** 生成一个 SVG 元素（图标、进度条）。页面的内容安全策略不让写 style 属性，所以样式都靠 class 和 SVG 自己的属性 */
+	const svg = (tag, attrs, ...kids) => {
+		const node = document.createElementNS(SVG_NS, tag);
+		for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
+		node.append(...kids);
+		return node;
+	};
+
+	// ---------- 图标（线条风格，颜色跟随文字） ----------
+
+	const ICONS = {
+		home: [["path", { d: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" }], ["polyline", { points: "9 22 9 12 15 12 15 22" }]],
+		cpu: [["rect", { x: 4, y: 4, width: 16, height: 16, rx: 2 }], ["rect", { x: 9, y: 9, width: 6, height: 6 }], ["path", { d: "M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" }]],
+		text: [["path", { d: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" }], ["polyline", { points: "14 2 14 8 20 8" }], ["path", { d: "M16 13H8M16 17H8M10 9H8" }]],
+		toggle: [["rect", { x: 1, y: 5, width: 22, height: 14, rx: 7 }], ["circle", { cx: 16, cy: 12, r: 3 }]],
+		sliders: [["path", { d: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" }]],
+		message: [["path", { d: "M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" }]],
+		pen: [["path", { d: "M12 20h9" }], ["path", { d: "M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" }]],
+		eye: [["path", { d: "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" }], ["circle", { cx: 12, cy: 12, r: 3 }]],
+		user: [["path", { d: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" }], ["circle", { cx: 12, cy: 7, r: 4 }]],
+		alert: [["path", { d: "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" }], ["path", { d: "M12 9v4M12 17h.01" }]],
+		chevron: [["polyline", { points: "9 18 15 12 9 6" }]],
+		image: [["rect", { x: 3, y: 3, width: 18, height: 18, rx: 2 }], ["circle", { cx: 8.5, cy: 8.5, r: 1.5 }], ["polyline", { points: "21 15 16 10 5 21" }]],
+		bolt: [["polygon", { points: "13 2 3 14 12 14 11 22 21 10 12 10 13 2" }]],
+		play: [["polygon", { points: "5 3 19 12 5 21 5 3" }]],
+	};
+
+	/** 画一个图标。size 是边长（像素） */
+	const icon = (name, size) =>
+		svg("svg", { viewBox: "0 0 24 24", width: size || 20, height: size || 20, fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "ic" }, ...ICONS[name].map(([tag, attrs]) => svg(tag, attrs)));
+
+	/** 细长的进度条：宽度写成百分比，放在 SVG 的属性里 */
+	const meter = (percent, tone) =>
+		svg("svg", { width: "100%", height: 6, class: "meter", role: "img", "aria-label": "成功率 " + percent + "%" }, svg("rect", { class: "track", width: "100%", height: 6, rx: 3 }), svg("rect", { class: "fill " + tone, width: percent + "%", height: 6, rx: 3 }));
+
+	/**
+	 * 调用 Surge 里的接口。永远不会抛出：失败时返回 { ok: false, error }。
+	 * @param {string} action 操作名
+	 * @param {object} [body] 提交的内容
+	 * @returns {Promise<object>} 接口返回的内容
+	 */
+	const api = async (action, body) => {
+		try {
+			const response = await fetch("api/" + action, {
+				method: "POST",
+				credentials: "omit",
+				cache: "no-store",
+				headers: { "Content-Type": "application/json", "X-Siri-Token": boot.token },
+				body: JSON.stringify(body || {}),
+			});
+			const data = await response.json().catch(() => ({ ok: false, error: "返回的内容看不懂。" }));
+			if (response.status === 401) {
+				expire();
+				return { ok: false, error: data.error || "链接已过期。" };
+			}
+			return data;
+		} catch {
+			return { ok: false, error: "连不上 " + tool + "。请确认 " + tool + " 正在运行。" };
+		}
+	};
+
+	// ---------- 数据 ----------
+
+	const saved = name => view.values[name] ?? "";
+	const val = name => (Object.hasOwn(draft, name) ? draft[name] : saved(name));
+	const isSecret = name => Object.hasOwn(view.secrets, name);
+	// 自定义服务商：编号清单和每一项设置都在 values 里（名字的规则见 src/custom.mjs），草稿里改了的也算
+	const fieldName = (id, field) => "Custom_" + id + "_" + field;
+	const idsOf = read => read("CustomIds").split(",").filter(Boolean);
+	const formatInfo = id => view.formats.find(item => item.id === id) || view.formats[0];
+	/** 一份自定义服务商，整理成和内置服务商差不多的样子（read 决定读草稿 val 还是读已保存的 saved）。OpenAI 兼容和 Responses 格式的能画图 */
+	const customItem = (id, read) => {
+		const format = read(fieldName(id, "Format")) || "openai";
+		return { id: "custom:" + id, cid: id, custom: true, label: read(fieldName(id, "Name")) || "未命名服务商", arg: "Custom_" + id + "_", model: "", format, image: format === "openai" || format === "responses" ? { model: "" } : null };
+	};
+	const providers = read => [...view.providers, ...idsOf(read).map(id => customItem(id, read))];
+	/** Provider 还指着一份已经删掉的自定义服务商 */
+	const missingItem = raw => ({ id: raw, label: "已删除的服务商", arg: "Missing_", model: "", missing: true, image: null });
+	const pickProvider = (read, name) => providers(read).find(item => item.id === read(name)) || (read(name).startsWith("custom:") ? missingItem(read(name)) : null);
+	const provider = () => pickProvider(val, "Provider") || view.providers[0];
+	const savedProvider = () => pickProvider(saved, "Provider") || view.providers[0];
+	const imageProvider = () => providers(val).find(item => item.id === val("ImageProvider")) || null;
+	const keyName = item => item.arg + "Key";
+	const modelName = item => item.arg + "Model";
+	/** 密钥可以不填：自己搭的中转、自定义服务商 */
+	const keyOptional = item => item.relay || item.custom;
+	const seconds = ms => (ms / 1000).toFixed(1) + " 秒";
+	/** 这一项接管现在是不是打开（含还没保存的修改） */
+	const featureOn = item => val(item.arg) !== "0";
 	const featureName = id => view.features.find(item => item.id === id)?.name || id;
 
 	/**
