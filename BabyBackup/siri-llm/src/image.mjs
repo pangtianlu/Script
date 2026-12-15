@@ -26,12 +26,69 @@ export const IMAGE_TOOL = {
 };
 
 /**
- * 构造画图请求（OpenAI 风格的 /images/generations）。
+ * 这次画图要不要走谷歌原生的 generateContent：服务商是 Gemini，并且模型不是 imagen-*。
+ * （gemini-nano-banana-*、gemini-*-image 都不支持 OpenAI 兼容的 /images/generations，谷歌会把它转成 Imagen 的 predict 然后 404。）
+ * @param {{provider?:string,model:string}} image resolveConfig 里的 image 配置
+ * @returns {boolean} 是否走原生接口
+ */
+export const usesGeminiNative = image => image.provider === "gemini" && !/^(?:models\/)?imagen/i.test(image.model);
+
+/**
+ * 构造谷歌原生的 generateContent 画图请求。
+ * 地址由 Gemini 的 OpenAI 兼容地址（…/v1beta/openai）去掉 /openai 得到（…/v1beta）；认证用 x-goog-api-key。
+ * @param {{baseURL:string,key:string,model:string,userAgent?:string,headers?:object}} image resolveConfig 里的 image 配置
+ * @param {string} prompt 画图用的描述
+ * @returns {{url:string,headers:Record<string,string>,body:string}} 请求
+ */
+export function buildGeminiImageRequest(image, prompt) {
+	const base = image.baseURL.trim().replace(/\/+$/, "").replace(/\/openai$/i, "");
+	const model = image.model.replace(/^models\//i, "");
+	return {
+		url: `${base}/models/${encodeURIComponent(model)}:generateContent`,
+		headers: mergeHeaders({ "Content-Type": "application/json", Accept: "application/json", "User-Agent": image.userAgent || USER_AGENT, ...(image.key && { "x-goog-api-key": image.key }) }, image.headers),
+		body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } }),
+	};
+}
+
+/**
+ * 解析谷歌原生 generateContent 的返回：图片在 candidates[].content.parts[].inlineData.data（base64）。
+ * @param {number} status HTTP 状态码
+ * @param {string} body 响应体文本
+ * @param {string} [contentType] 响应的 Content-Type（只用在「内容是空的」的报错里）
+ * @returns {{b64:string}} 图片的 base64 内容
+ * @throws {UpstreamError} 状态码不是 2xx、被拦截、返回里没有图片时
+ */
+export function parseGeminiImageResponse(status, body, contentType) {
+	if (status < 200 || status >= 300) throw new UpstreamError(`上游返回 ${status}：${errorMessage(body)}`, status);
+	let json;
+	try {
+		json = JSON.parse(body);
+	} catch {
+		throw notJsonError(status, body, contentType);
+	}
+	if (json.error) throw new UpstreamError(`上游报错：${errorMessage(JSON.stringify(json))}`);
+	const candidates = Array.isArray(json.candidates) ? json.candidates : [];
+	for (const candidate of candidates) {
+		for (const part of candidate?.content?.parts ?? []) {
+			const inline = part?.inlineData ?? part?.inline_data;
+			if (typeof inline?.data === "string" && inline.data) return { b64: inline.data };
+		}
+	}
+	const blocked = json.promptFeedback?.blockReason;
+	if (blocked) throw new UpstreamError(`上游没有返回图片：提示词被拦截（${blocked}）。`);
+	const reason = candidates[0]?.finishReason;
+	const said = (candidates[0]?.content?.parts ?? []).map(part => part?.text).filter(Boolean).join(" ").slice(0, 120);
+	throw new UpstreamError(`上游没有返回图片${reason && reason !== "STOP" ? `（${reason}）` : ""}。${said ? `模型说：${said}` : ""}`.trim());
+}
+
+/**
+ * 构造画图请求（OpenAI 风格的 /images/generations；Gemini 的非 imagen 模型改走原生 generateContent）。
  * @param {{baseURL:string,key:string,model:string,extra:object,userAgent?:string,headers?:object}} image resolveConfig 里的 image 配置（自定义服务商的 User-Agent 和额外请求头也会带上）
  * @param {string} prompt 画图用的描述
  * @returns {{url:string,headers:Record<string,string>,body:string}} 请求
  */
 export function buildImageRequest(image, prompt) {
+	if (usesGeminiNative(image)) return buildGeminiImageRequest(image, prompt);
 	return {
 		url: endpoint(image.baseURL, "/images/generations"),
 		headers: mergeHeaders({ "Content-Type": "application/json", Accept: "application/json", "User-Agent": image.userAgent || USER_AGENT, ...(image.key && { Authorization: `Bearer ${image.key}` }) }, image.headers),
@@ -99,7 +156,8 @@ export async function generateImage(image, prompt, { timeout, policy }) {
 	} catch (error) {
 		throw new UpstreamError(`连不上画图服务：${failureText(error)}`);
 	}
-	const result = parseImageResponse(response.status, typeof response.body === "string" ? response.body : "", headerOf(response.headers, "content-type"));
+	const parse = usesGeminiNative(image) ? parseGeminiImageResponse : parseImageResponse;
+	const result = parse(response.status, typeof response.body === "string" ? response.body : "", headerOf(response.headers, "content-type"));
 	const bytes = result.b64 ? base64ToBytes(result.b64) : await downloadImage(result.url, { timeout, policy });
 	if (bytes.length === 0) throw new UpstreamError("上游返回的图片是空的。");
 	return bytes;
