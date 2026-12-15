@@ -1,6 +1,8 @@
 # Keep this fork in sync with githubdulong/Script (daily + manual).
 # Merges upstream master into the fork when upstream changed, rebuilds siri-llm with SCRIPT_BASE pointing to this fork,
-# runs npm test, and only pushes if everything passes. On a failure it opens/updates an issue and pushes nothing.
+# generates the Gemini preset (Siri.LLM.Gemini.lpx), runs npm test, and only pushes if everything passes.
+# Scheduled runs build only when upstream changed; manual runs always build, so they also verify and repair the preset.
+# On a failure it opens/updates an issue and pushes nothing.
 name: sync-upstream
 
 on:
@@ -40,10 +42,14 @@ jobs:
           git fetch upstream "$BRANCH"
           if git merge-base --is-ancestor "upstream/$BRANCH" HEAD; then
             echo "Upstream has nothing new."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+            changed=false
           else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+            changed=true
           fi
+          run_build=$changed
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then run_build=true; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "run_build=$run_build" >> "$GITHUB_OUTPUT"
 
       - name: Merge upstream
         id: merge
@@ -66,38 +72,51 @@ jobs:
             git commit --no-edit
           fi
 
+      # merge is skipped (not failed) on a manual run when upstream has nothing new
       - uses: actions/setup-node@v4
-        if: steps.fetch.outputs.changed == 'true' && steps.merge.outcome == 'success'
+        if: steps.fetch.outputs.run_build == 'true' && steps.merge.outcome != 'failure'
         with:
           node-version: 22
 
       - name: Build and test siri-llm
         id: test
-        if: steps.fetch.outputs.changed == 'true' && steps.merge.outcome == 'success'
+        if: steps.fetch.outputs.run_build == 'true' && steps.merge.outcome != 'failure'
         continue-on-error: true
         working-directory: BabyBackup/siri-llm
         run: |
           npm ci
           npm run build
+          node tools/make-gemini-preset.mjs
+          preset=Siri.LLM.Gemini.lpx
+          if [ ! -f "$preset" ]; then echo "$preset is missing"; exit 1; fi
+          if ! grep -q '^Timeout = input,"90",' "$preset"; then echo "$preset: Timeout default is not 90"; exit 1; fi
+          if ! grep -q '^GeminiKey = input,"",' "$preset"; then echo "$preset: GeminiKey must be empty"; exit 1; fi
           npm test
           if LC_ALL=C grep -qP '[^\x00-\x7F]' dist/*.js; then echo "dist is not pure ASCII"; exit 1; fi
 
       - name: Push
-        if: steps.fetch.outputs.changed == 'true' && steps.merge.outcome == 'success' && steps.test.outcome == 'success'
+        if: steps.fetch.outputs.run_build == 'true' && steps.merge.outcome != 'failure' && steps.test.outcome == 'success'
+        env:
+          CHANGED: ${{ steps.fetch.outputs.changed }}
         run: |
           git add -A BabyBackup/siri-llm
-          if ! git diff --cached --quiet; then
-            git commit -m "siri-llm: rebuild after upstream sync"
+          # every build stamps the time into the config headers, so a diff of only those lines is no change
+          real=$(git diff --cached -U0 | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' | grep -cvE "^[-+](#!date ?= ?|date: '?)[0-9]{4}-" || true)
+          if [ "$real" -gt 0 ]; then
+            if [ "$CHANGED" = true ]; then msg="siri-llm: rebuild after upstream sync"; else msg="siri-llm: rebuild (manual run)"; fi
+            git commit -m "$msg"
           fi
           git push origin HEAD:"$BRANCH"
 
       - name: Report failure in an issue
-        if: steps.fetch.outputs.changed == 'true' && (steps.merge.outcome != 'success' || steps.test.outcome != 'success')
+        if: steps.fetch.outputs.run_build == 'true' && (steps.merge.outcome == 'failure' || steps.test.outcome == 'failure')
         run: |
-          if [ "${{ steps.merge.outcome }}" != "success" ]; then
+          if [ "${{ steps.merge.outcome }}" = "failure" ]; then
             what="Merging upstream/$BRANCH conflicted in a non-generated file."
+          elif [ "${{ steps.merge.outcome }}" = "skipped" ]; then
+            what="Manual run with nothing new upstream, but the siri-llm build / Gemini preset / npm test failed."
           else
-            what="Merge was clean but the siri-llm build / npm test failed."
+            what="Merge was clean but the siri-llm build / Gemini preset / npm test failed."
           fi
           body="$what
 
