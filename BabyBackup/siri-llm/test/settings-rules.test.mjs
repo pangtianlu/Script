@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ARGUMENTS } from "../src/arguments.mjs";
-import { TIMEOUT } from "../src/config.mjs";
+import { TIMEOUT, resolveConfig } from "../src/config.mjs";
 import { SETTING_NAMES, normalizeValues } from "../src/settings-rules.mjs";
 
 /** 校验单独一项，返回 { value } 或 { error } */
@@ -86,6 +86,27 @@ test("回答长度上限 / 最多等待秒数：整数、有范围、空值表�
 	assert.deepEqual(check("Timeout", ""), { value: "" });
 	for (const bad of [String(TIMEOUT.min - 1), String(TIMEOUT.max + 1), "x", "60.5"]) assert.match(check("Timeout", bad).error, /要填 10 到 110 之间的整数/, bad);
 	assert.deepEqual(check("Timeout", 60), { value: "60" }, "数字也接受");
+});
+
+test("思考强度：去掉空白、统一小写；和配置一样不限定档位（填错由服务商报错）；空值表示不带；中文、空格、换行、太长拒绝", () => {
+	for (const level of ["none", "minimal", "low", "medium", "high", "xhigh"]) {
+		assert.deepEqual(check("ReasoningEffort", level), { value: level });
+		assert.deepEqual(check("ReasoningEffort", ` ${level.toUpperCase()} `), { value: level });
+	}
+	assert.deepEqual(check("ReasoningEffort", "XHigh"), { value: "xhigh" });
+	assert.deepEqual(check("ReasoningEffort", "max"), { value: "max" }, "不在常见档位里的也收");
+	assert.deepEqual(check("ReasoningEffort", "x".repeat(20)), { value: "x".repeat(20) });
+	assert.deepEqual(check("ReasoningEffort", ""), { value: "" });
+	assert.deepEqual(check("ReasoningEffort", "  "), { value: "" });
+	for (const bad of ["高", "x high", "a\nb", "low,high", '"high"', "x".repeat(21)]) assert.match(check("ReasoningEffort", bad).error, /思考强度要填英文的档位/, bad);
+});
+
+test("思考强度：面板存下的值，和配置从同一个值解析出来的一样", () => {
+	for (const raw of ["", " ", "high", " XHigh ", "MINIMAL", "none", "max"]) {
+		const saved = check("ReasoningEffort", raw).value;
+		assert.equal(resolveConfig({ GrokKey: "k", ReasoningEffort: raw }).reasoningEffort ?? "", saved, JSON.stringify(raw));
+		assert.equal(resolveConfig({ GrokKey: "k", ReasoningEffort: saved }).reasoningEffort ?? "", saved, "存下的值再读一遍不变");
+	}
 });
 
 test("请求策略 / 账号名格式 / 日志等级", () => {

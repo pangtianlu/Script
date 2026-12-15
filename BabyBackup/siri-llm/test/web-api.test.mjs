@@ -82,6 +82,7 @@ test("state：别名和大小写规范成面板下拉里的写法；没有模块
 	assert.equal(empty.values.Provider, "grok");
 	assert.equal(empty.values.RelayFormat, "openai");
 	assert.equal(empty.values.Timeout, "60");
+	assert.equal(empty.values.ReasoningEffort, "", "思考强度默认留空");
 	assert.equal(empty.values.AccountText, "{model} · {balance}");
 	assert.equal(empty.values.LogLevel, "WARN");
 });
@@ -262,6 +263,23 @@ test("test：模型出错时返回原因并记为失败；配置不完整时不�
 
 	await rejects(api("test", { values: { Timeout: "1" } }), 400, /最多等待的秒数/);
 	await rejects(api("test", { values: "oops" }), 400, /提交的内容格式不对/);
+});
+
+test("test / save：草稿里的思考强度先试后存，测试请求里带上（统一小写）；保存后面板里显示整理过的值", async t => {
+	const up = await chatServer(t);
+	fresh({ Provider: "relay", RelayURL: `${up.url}/v1`, RelayModel: "m" });
+	assert.equal((await api("test", { values: { ReasoningEffort: " XHigh " } })).ok, true);
+	assert.equal(up.requests.at(-1).body.reasoning_effort, "xhigh");
+	assert.deepEqual(readSettings(), {}, "测试不保存");
+	await api("test", {});
+	assert.equal("reasoning_effort" in up.requests.at(-1).body, false, "没填就不带");
+
+	await rejects(api("save", { set: { ReasoningEffort: "很高" } }), 400, /思考强度要填英文的档位/);
+	const view = await api("save", { set: { ReasoningEffort: "HIGH" } });
+	assert.equal(view.values.ReasoningEffort, "high");
+	assert.deepEqual(readSettings(), { ReasoningEffort: "high" });
+	await api("test", {});
+	assert.equal(up.requests.at(-1).body.reasoning_effort, "high");
 });
 
 test("test：测试的等待时间不超过 50 秒（浏览器等不过一分钟），也不超过设置里的最多等待", async t => {

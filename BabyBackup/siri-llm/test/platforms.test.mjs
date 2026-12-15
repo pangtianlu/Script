@@ -92,6 +92,10 @@ test("Loon [Argument]：每个参数一行、顺序和参数表一致；输入�
 		["Provider", "RelayFormat", "EnableChat", "EnableCompose", "EnableVision", "EnableAccount", "LogLevel"],
 	);
 	assert.ok(!/(?:^|\n)\w+ = (?:switch|number)/.test(files.Loon), "开关用 1 / 0 的下拉，值保持文字，和 Surge 一致");
+	assert.equal(
+		section(files.Loon, "[Argument]").find(line => line.startsWith("ReasoningEffort = ")),
+		"ReasoningEffort = input,\"\",tag=[通用] 思考强度,desc=留空不带，由服务商决定。可填 minimal、low、medium、high、xhigh。不同服务商、模型支持的档位不同，填错会被服务商拒绝。Claude 走原生接口，暂不生效。",
+	);
 });
 
 test("Loon [Script]：旧语法 http-request <正则> script-path=…，参数顺序同用户的 .lpx；超时、读请求体、二进制和 Surge 一致", () => {

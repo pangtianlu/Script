@@ -18,7 +18,9 @@ const CHAT_MODEL = "gemini-4-neon";
 const IMAGE_MODEL = "gemini-nano-banana-3";
 const DESC_PREFIX = `Gemini 预设：对话 ${CHAT_MODEL}，画图 ${IMAGE_MODEL}，只需在 GeminiKey 填密钥。`;
 /** [Argument] 里输入框的新默认值；GeminiKey 明确置空，预设里绝不带密钥 */
-const INPUTS = { GeminiKey: "", GeminiModel: CHAT_MODEL, ImageProvider: "gemini", ImageModel: IMAGE_MODEL, Timeout: "90" };
+const INPUTS = { GeminiKey: "", GeminiModel: CHAT_MODEL, ImageProvider: "gemini", ImageModel: IMAGE_MODEL, Timeout: "90", ReasoningEffort: "xhigh" };
+/** Timeout 说明的结尾：上游写的是插件本身的默认值，预设里补上自己的 */
+const TIMEOUT_NOTE = { from: "默认 60。", to: `默认 60，本预设为 ${INPUTS.Timeout}。` };
 const HOSTS = ["prod-yabuli.qianwen.com", "oauth2-open.qianwen.com", "yabuli-sh-prod.oss-cn-shanghai.aliyuncs.com"];
 /** Google API 密钥的样子；拆开写，免得本文件自己被扫描工具当成带密钥 */
 const GOOGLE_KEY = new RegExp("AI" + "za[0-9A-Za-z_-]{35}");
@@ -55,6 +57,7 @@ export function makeGeminiPreset(source) {
 	}, "[Argument] Provider");
 	for (const [name, value] of Object.entries(INPUTS))
 		args = replaceOnce(args, new RegExp(`^(${name} = input,)"[^"\\n]*"(,tag=)`, "m"), (_, start, end) => `${start}"${value}"${end}`, `[Argument] ${name}`);
+	args = replaceOnce(args, new RegExp(`^(Timeout = input,[^\\n]*)${TIMEOUT_NOTE.from}$`, "m"), (_, start) => `${start}${TIMEOUT_NOTE.to}`, "[Argument] Timeout 的说明");
 	return head + args + rest;
 }
 
@@ -73,6 +76,7 @@ export function checkGeminiPreset(source, preset) {
 	expectOne(line => line.startsWith(`#!desc=${DESC_PREFIX}`), `#!desc=${DESC_PREFIX}…`);
 	expectOne(line => line.startsWith('Provider = select,"gemini",'), 'Provider = select,"gemini",…');
 	for (const [name, value] of Object.entries(INPUTS)) expectOne(line => line.startsWith(`${name} = input,"${value}",tag=`), `${name} = input,"${value}"`);
+	expectOne(line => line.startsWith("Timeout = input,") && line.endsWith(TIMEOUT_NOTE.to), `Timeout 的说明以「${TIMEOUT_NOTE.to}」结尾`);
 
 	const changeable = ["#!name=", "#!desc=", "Provider = ", ...Object.keys(INPUTS).map(name => `${name} = `)];
 	if (before.length !== after.length) fail(`行数变了：${before.length} → ${after.length}`);
@@ -97,7 +101,7 @@ if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url)
 		const source = readFileSync(SOURCE, "utf8");
 		writeFileSync(TARGET, makeGeminiPreset(source));
 		checkGeminiPreset(source, readFileSync(TARGET, "utf8"));
-		console.log(`已生成 ${fileURLToPath(TARGET)}：Provider=gemini，GeminiModel=${CHAT_MODEL}，ImageProvider=gemini，ImageModel=${IMAGE_MODEL}，Timeout=90，GeminiKey 留空`);
+		console.log(`已生成 ${fileURLToPath(TARGET)}：Provider=gemini，GeminiModel=${CHAT_MODEL}，ImageProvider=gemini，ImageModel=${IMAGE_MODEL}，Timeout=90，ReasoningEffort=${INPUTS.ReasoningEffort}，GeminiKey 留空`);
 	} catch (error) {
 		console.error(`make-gemini-preset：${error.message}`);
 		process.exit(1);

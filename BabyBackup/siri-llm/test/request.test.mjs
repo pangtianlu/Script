@@ -113,6 +113,20 @@ test("看图：不识图的 DeepSeek 会收到文字说明，识图的 Gemini �
 	assert.deepEqual(up.requests[1].body.messages[1].content[0], { type: "image_url", image_url: { url: "data:image/jpeg;base64,QUJDRA==" } });
 });
 
+test("思考强度：Gemini 的兼容接口带 reasoning_effort，配了画图时和工具一起发；没填就不带", async t => {
+	const up = await startUpstream((_, res) => reply(res, openaiReply("ok")));
+	t.after(() => up.close());
+	surge.reset();
+	surge.route = url => url.replace("https://generativelanguage.googleapis.com", up.url);
+	const gemini = { Provider: "gemini", GeminiKey: "g-key", GeminiModel: "gemini-4-neon", ImageProvider: "gemini" };
+	await trigger({ args: { ...gemini, ReasoningEffort: "xhigh" } });
+	assert.equal(up.requests[0].url, "/v1beta/openai/chat/completions");
+	assert.equal(up.requests[0].body.reasoning_effort, "xhigh");
+	assert.equal(up.requests[0].body.tools[0].function.name, "generate_image");
+	await trigger({ args: gemini });
+	assert.equal("reasoning_effort" in up.requests[1].body, false);
+});
+
 test("配置没填好：不发请求，把原因分行显示在 Siri 里，并记为失败", async () => {
 	surge.reset();
 	const { json } = await trigger({ args: { Provider: "grok", GrokKey: "" } });

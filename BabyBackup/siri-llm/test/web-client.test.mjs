@@ -803,6 +803,40 @@ test("通用设置：日志等级默认显示「警告（默认）」，选项�
 	assert.equal(panel.input("通用", "账号名").value, "{model} · {balance}");
 });
 
+test("通用设置：「思考强度」在回答长度上限后面，默认空、提示「默认」，说明里写了可填的档位；大写保存成小写；乱填被拒绝", async () => {
+	const panel = await openPanel({ args: GROK });
+	const labels = panel.labels("通用");
+	assert.equal(labels[labels.indexOf("回答长度上限") + 1], "思考强度");
+	const input = () => panel.input("通用", "思考强度");
+	assert.equal(input().value, "");
+	assert.equal(input().attrs.placeholder, "默认");
+	assert.match(panel.section("通用").querySelector(".foot").textContent, /思考强度：留空不带；可填 minimal、low、medium、high、xhigh，各家支持的不同，Claude 暂不生效。/);
+
+	panel.type(input(), "高");
+	panel.button("保存").click();
+	await panel.settle();
+	assert.match(panel.toast().textContent, /思考强度要填英文的档位/);
+	assert.deepEqual(readSettings(), {});
+
+	panel.type(input(), " XHigh ");
+	panel.button("保存").click();
+	await panel.settle();
+	assert.equal(panel.toast().textContent, "已保存");
+	assert.deepEqual(readSettings(), { ReasoningEffort: "xhigh" });
+	assert.equal(input().value, "xhigh");
+
+	panel.type(input(), "");
+	panel.button("保存").click();
+	await panel.settle();
+	assert.deepEqual(readSettings(), { ReasoningEffort: "" }, "清空也算数，盖住模块参数里填的");
+});
+
+test("通用设置：模块参数里填的思考强度显示在框里", async () => {
+	const panel = await openPanel({ args: { ...GROK, ReasoningEffort: "high" } });
+	assert.equal(panel.input("通用", "思考强度").value, "high");
+	assert.equal(panel.barShown(), false);
+});
+
 test("维护：「恢复为模块参数」先确认，点取消什么都不做；确认后清掉保存的设置和草稿；「清除统计」同理", async () => {
 	const panel = await openPanel({ args: { ...GROK, GrokModel: "module-model" } });
 	panel.type(panel.input("对话模型", "模型"), "panel-model");

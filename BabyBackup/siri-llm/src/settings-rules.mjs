@@ -1,4 +1,4 @@
-import { IMAGE_PROVIDERS, TIMEOUT, normalizeRelayURL } from "./config.mjs";
+import { IMAGE_PROVIDERS, TIMEOUT, normalizeReasoningEffort, normalizeRelayURL } from "./config.mjs";
 import { FORMATS, MAX_CUSTOM, TOKEN_FIELDS, VISION_MODES, isCustomId, parseBody, parseCustomName, parseHeaders, parseProviderId } from "./custom.mjs";
 import { FEATURES } from "./features.mjs";
 import { PROVIDERS, resolveProviderName } from "./providers.mjs";
@@ -10,7 +10,7 @@ import { PROVIDERS, resolveProviderName } from "./providers.mjs";
  */
 
 /** 各类内容允许的最大长度 */
-const LIMIT = { key: 400, model: 200, url: 300, prompt: 8000, line: 200, name: 30 };
+const LIMIT = { key: 400, model: 200, url: 300, prompt: 8000, line: 200, name: 30, effort: 20 };
 const LOG_LEVELS = ["OFF", "ERROR", "WARN", "INFO", "DEBUG", "ALL"];
 /** 控制字符（包括换行和制表符） */
 const CONTROL = /[\u0000-\u001f\u007f]/;
@@ -123,6 +123,11 @@ const RULES = {
 		return value.length > LIMIT.prompt ? fail(`系统提示词太长了，最多 ${LIMIT.prompt} 个字。`) : ok(value);
 	},
 	MaxTokens: integer("回答长度上限", 1, 1_000_000),
+	// 和配置一样不限定档位（各家支持的不一样，填错由服务商报错），只挡住明显不是档位的内容
+	ReasoningEffort: raw => {
+		const value = normalizeReasoningEffort(raw);
+		return !value || (/^[a-z0-9_-]+$/.test(value) && value.length <= LIMIT.effort) ? ok(value) : fail(`思考强度要填英文的档位，如 low、medium、high、xhigh，最多 ${LIMIT.effort} 个字；留空表示不带。`);
+	},
 	Timeout: integer("最多等待的秒数", TIMEOUT.min, TIMEOUT.max),
 	Policy: raw => singleLine(raw, "请求策略", LIMIT.line),
 	AccountText: raw => singleLine(raw, "账号名格式", LIMIT.line),

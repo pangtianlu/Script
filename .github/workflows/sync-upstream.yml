@@ -91,6 +91,7 @@ jobs:
           if [ ! -f "$preset" ]; then echo "$preset is missing"; exit 1; fi
           if ! grep -q '^Timeout = input,"90",' "$preset"; then echo "$preset: Timeout default is not 90"; exit 1; fi
           if ! grep -q '^GeminiKey = input,"",' "$preset"; then echo "$preset: GeminiKey must be empty"; exit 1; fi
+          if ! grep -q '^ReasoningEffort = input,"xhigh",' "$preset"; then echo "$preset: ReasoningEffort default is not xhigh"; exit 1; fi
           npm test
           if LC_ALL=C grep -qP '[^\x00-\x7F]' dist/*.js; then echo "dist is not pure ASCII"; exit 1; fi
 

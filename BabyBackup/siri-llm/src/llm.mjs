@@ -136,6 +136,7 @@ const azureEndpoint = (cfg, path) => `${cfg.baseURL.replace(/\/+$/, "")}/openai/
 /**
  * 按配置构造发给模型的请求（非流式：Surge 脚本只能等完整结果再一次性返回给 Siri）。
  * 接口格式有四种：openai（/chat/completions）、responses（/responses）、anthropic（/messages）、azure（Azure OpenAI 的部署地址）。
+ * 填了思考强度（cfg.reasoningEffort）时：openai / azure 带 reasoning_effort，responses 带 reasoning.effort，anthropic 不带。
  * 自定义服务商里填的「额外请求头」「额外请求体参数」最后合并进去，同名的以用户填的为准。
  * @param {object} cfg resolveConfig 的成功结果
  * @param {string} system 系统提示词
@@ -160,6 +161,7 @@ export function buildRequest(cfg, system, messages, { maxTokens = cfg.maxTokens,
 		// store: false —— 不让服务商替你保存这次对话
 		const body = { model: cfg.model, stream: false, store: false, instructions: system, input: messages.map(m => ({ role: m.role, content: m.parts.map(part => responsesPart(m.role, part)) })) };
 		if (maxTokens) body.max_output_tokens = maxTokens;
+		if (cfg.reasoningEffort) body.reasoning = { effort: cfg.reasoningEffort };
 		if (tools?.length) body.tools = tools.map(t => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters }));
 		return finish(endpoint(cfg.baseURL, "/responses"), body);
 	}
@@ -170,6 +172,7 @@ export function buildRequest(cfg, system, messages, { maxTokens = cfg.maxTokens,
 	};
 	// 不默认限制长度：GPT-5 / o 系列等推理模型不接受 max_tokens，且会把额度花在思考上
 	if (maxTokens) body[cfg.maxTokensField ?? "max_tokens"] = maxTokens;
+	if (cfg.reasoningEffort) body.reasoning_effort = cfg.reasoningEffort;
 	if (tools?.length) body.tools = tools.map(t => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
 	return finish(cfg.format === "azure" ? azureEndpoint(cfg, "/chat/completions") : endpoint(cfg.baseURL, "/chat/completions"), body);
 }

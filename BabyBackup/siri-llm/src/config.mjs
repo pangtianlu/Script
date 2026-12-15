@@ -29,6 +29,13 @@ export const DEFAULT_ACCOUNT_TEXT = "{model} · {balance}";
 export const TIMEOUT = { default: 60, min: 10, max: 110 };
 
 /**
+ * 整理思考强度：去掉首尾空白，统一小写。不限定档位：各家支持的不一样，填错由服务商报错。
+ * @param {unknown} value 用户填的值
+ * @returns {string} 整理后的值；空字符串表示不带
+ */
+export const normalizeReasoningEffort = value => String(value ?? "").trim().toLowerCase();
+
+/**
  * 模块模板把每个值都包成 Key="值"，并用 & 连接。
  * 按「引号 + 下一个 &Key=」来切分，所以值里可以放 & = % + 这些字符，不会被截断。
  */
@@ -174,7 +181,7 @@ function resolveBuiltin(name, text) {
 /**
  * 把参数整理成一份可直接用的配置。
  * @param {Record<string, string>} args parseArgument 的结果（再加上设置面板里保存的）
- * @returns {object} 成功时 { ok: true, provider, label, format, baseURL, key, model, vision, site, maxTokensField, thirdParty, maxTokens, timeout, policy, system, composePrompt, visionPrompt, image, accountText }，
+ * @returns {object} 成功时 { ok: true, provider, label, format, baseURL, key, model, vision, site, maxTokensField, thirdParty, maxTokens, reasoningEffort, timeout, policy, system, composePrompt, visionPrompt, image, accountText }，
  *   自定义服务商还可能有 apiVersion（Azure）、userAgent、headers、body；
  *   失败时 { ok: false, error, provider?, label?, model? }（面板和 Siri 里直接显示 error）
  */
@@ -192,6 +199,7 @@ export function resolveConfig(args) {
 	return {
 		...base,
 		maxTokens: maxTokens > 0 ? maxTokens : undefined,
+		reasoningEffort: normalizeReasoningEffort(text("ReasoningEffort")) || undefined,
 		timeout: Math.min(TIMEOUT.max, Math.max(TIMEOUT.min, Number.parseInt(text("Timeout"), 10) || TIMEOUT.default)),
 		policy: text("Policy") || undefined,
 		system: text("SystemPrompt") || defaultSystemPrompt(image?.ok === true),

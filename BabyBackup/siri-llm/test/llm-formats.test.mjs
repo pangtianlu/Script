@@ -142,6 +142,41 @@ test("额外请求体参数：合并进请求体，同名的以用户填的为�
 	assert.equal("enable_thinking" in JSON.parse(buildRequest(custom(), "s", [text("a")]).body), false, "没填就什么都不加");
 });
 
+test("buildRequest：思考强度——OpenAI 兼容、Azure 带 reasoning_effort；Responses 带 reasoning.effort；Claude 格式不带；留空四种格式都不带", () => {
+	const azure = { URL: "https://res.openai.azure.com" };
+	const bodyOf = (fields, args) => JSON.parse(buildRequest(custom(fields, args), "s", [text("a")]).body);
+	assert.equal(bodyOf({ Format: "openai" }, { ReasoningEffort: "medium" }).reasoning_effort, "medium");
+	assert.equal(bodyOf({ Format: "azure", ...azure }, { ReasoningEffort: "low" }).reasoning_effort, "low");
+	const responses = bodyOf({ Format: "responses" }, { ReasoningEffort: "High" });
+	assert.deepEqual(responses.reasoning, { effort: "high" });
+	assert.equal("reasoning_effort" in responses, false, "Responses 接口用 reasoning.effort");
+	const anthropic = bodyOf({ Format: "anthropic" }, { ReasoningEffort: "high" });
+	assert.equal("reasoning_effort" in anthropic, false);
+	assert.equal("reasoning" in anthropic, false);
+	for (const format of ["openai", "responses", "anthropic", "azure"]) {
+		const body = bodyOf({ Format: format, ...(format === "azure" && azure) });
+		assert.equal("reasoning_effort" in body, false, format);
+		assert.equal("reasoning" in body, false, format);
+	}
+});
+
+test("buildRequest：思考强度——额外请求体参数里的同名字段优先；写了别的参数不影响思考强度", () => {
+	assert.equal(JSON.parse(buildRequest(custom({ Body: '{"reasoning_effort": "minimal"}' }, { ReasoningEffort: "xhigh" }), "s", [text("a")]).body).reasoning_effort, "minimal");
+	const responses = JSON.parse(buildRequest(custom({ Format: "responses", Body: '{"reasoning": {"effort": "low", "summary": "auto"}}' }, { ReasoningEffort: "xhigh" }), "s", [text("a")]).body);
+	assert.deepEqual(responses.reasoning, { effort: "low", summary: "auto" }, "整个 reasoning 用额外请求体参数里写的");
+	const mixed = JSON.parse(buildRequest(custom({ Body: '{"temperature": 0.2}' }, { ReasoningEffort: "high" }), "s", [text("a")]).body);
+	assert.deepEqual([mixed.temperature, mixed.reasoning_effort], [0.2, "high"]);
+});
+
+test("callModel：思考强度真的发到了服务商（OpenAI 兼容）", async t => {
+	const up = await startUpstream((_, res) => reply(res, { choices: [{ message: { content: "想好了" } }] }));
+	t.after(() => up.close());
+	surge.reset();
+	assert.equal((await callModel(custom({ URL: `${up.url}/v1` }, { ReasoningEffort: "XHIGH" }), [text("你好")])).text, "想好了");
+	assert.equal(up.requests[0].url, "/v1/chat/completions");
+	assert.equal(up.requests[0].body.reasoning_effort, "xhigh");
+});
+
 test("buildRequest：自定义服务商的 User-Agent 和额外请求头都进了请求头；内置服务商不受影响", () => {
 	const cfg = custom({ UserAgent: "MyAgent/2", Headers: "X-Title: Siri LLM" });
 	const req = buildRequest(cfg, "s", [text("a")]);

@@ -84,6 +84,30 @@ test("buildRequest：工具按各家的格式带上（OpenAI 的 function，Clau
 	assert.ok(!("tools" in JSON.parse(buildRequest(resolveConfig({ GrokKey: "k" }), "s", [text("x")], { tools: [] }).body)), "空的工具列表不发");
 });
 
+test("buildRequest：思考强度——OpenAI 格式（含 Gemini 的兼容接口、中转）带 reasoning_effort，和工具一起发；留空不带", () => {
+	const gemini = buildRequest(resolveConfig({ Provider: "gemini", GeminiKey: "k", GeminiModel: "gemini-4-neon", ReasoningEffort: "XHigh" }), "s", [text("画只猫")], { tools: [IMAGE_TOOL] });
+	assert.equal(gemini.url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+	const body = JSON.parse(gemini.body);
+	assert.equal(body.reasoning_effort, "xhigh");
+	assert.equal(body.tools.length, 1, "带工具的请求照样带思考强度");
+	assert.equal("reasoning" in body, false, "chat/completions 不用 Responses 的写法");
+	assert.equal(JSON.parse(buildRequest(relay({ RelayURL: "https://a.com/v1", ReasoningEffort: "low" }), "s", [text("x")]).body).reasoning_effort, "low");
+
+	for (const cfg of [resolveConfig({ GrokKey: "k" }), resolveConfig({ GrokKey: "k", ReasoningEffort: "  " }), resolveConfig({ Provider: "gemini", GeminiKey: "k" })]) {
+		const plain = JSON.parse(buildRequest(cfg, "s", [text("x")]).body);
+		assert.equal("reasoning_effort" in plain, false, `${cfg.provider}：留空就不带，请求和以前完全一样`);
+		assert.equal("reasoning" in plain, false);
+	}
+});
+
+test("buildRequest：思考强度——Claude 格式（官方和中转）不带", () => {
+	for (const cfg of [resolveConfig({ Provider: "claude", ClaudeKey: "k", ReasoningEffort: "high" }), relay({ RelayURL: "https://a.com", RelayFormat: "anthropic", ReasoningEffort: "high" })]) {
+		assert.equal(cfg.reasoningEffort, "high");
+		const body = JSON.parse(buildRequest(cfg, "s", [text("x")]).body);
+		assert.deepEqual(Object.keys(body).sort(), ["max_tokens", "messages", "model", "system"], cfg.provider);
+	}
+});
+
 test("parseResponse：OpenAI 的各种返回形态", () => {
 	const ok = content => parseResponse(200, JSON.stringify({ choices: [{ message: { role: "assistant", content } }] }));
 	assert.deepEqual(ok("你好"), { text: "你好", toolCalls: [] });

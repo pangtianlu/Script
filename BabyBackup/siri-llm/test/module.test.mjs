@@ -33,7 +33,7 @@ test("#!arguments：每个参数一项，名称只含字母数字下划线，默
 	);
 	assert.equal(new Set(names).size, names.length, "参数名不能重复");
 	for (const { value } of ARGUMENTS) assert.ok(!/[",]/.test(value), "默认值里不能有引号和逗号");
-	for (const name of ["ImageProvider", "ImageModel", "AccountText", "ComposePrompt"]) assert.ok(names.includes(name), `缺少参数 ${name}`);
+	for (const name of ["ImageProvider", "ImageModel", "AccountText", "ComposePrompt", "ReasoningEffort"]) assert.ok(names.includes(name), `缺少参数 ${name}`);
 });
 
 test("#!arguments-desc：每个参数都有说明，说明不含真正的换行", () => {
@@ -72,6 +72,23 @@ test("模块默认参数能被配置解析器正常处理：只缺密钥", () =>
 	assert.equal(ready.ok, true);
 	assert.equal(ready.image, null, "默认不画图");
 	assert.equal(ready.accountText, "{model} · {balance}");
+	assert.equal(ready.reasoningEffort, undefined, "默认不带思考强度");
+});
+
+test("ReasoningEffort：默认留空，紧跟在 MaxTokens 后面；说明写清可填的档位、填错会被拒绝、Claude 暂不生效", () => {
+	const index = names.indexOf("ReasoningEffort");
+	assert.equal(names[index - 1], "MaxTokens");
+	const { value, options, desc } = ARGUMENTS[index];
+	assert.equal(value, "");
+	assert.equal(options, undefined, "各家档位不同，做成输入框而不是下拉");
+	assert.equal(desc[0], "[通用] 思考强度");
+	const text = desc.join("");
+	for (const level of ["minimal", "low", "medium", "high", "xhigh"]) assert.ok(text.includes(level), level);
+	assert.match(text, /留空不带/);
+	assert.match(text, /填错会被服务商拒绝/);
+	assert.match(text, /Claude 走原生接口，暂不生效/);
+	assert.ok(!text.includes(","), "说明里不用英文逗号（Loon 的参数说明不能有）");
+	assert.ok(find("#!arguments = ").includes(',ReasoningEffort:"",'));
 });
 
 test("四条拦截规则各自只命中该命中的地址，且都不含逗号（Surge 用逗号分隔参数）", () => {

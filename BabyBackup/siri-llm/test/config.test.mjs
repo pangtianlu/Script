@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_ACCOUNT_TEXT, IMAGE_PROVIDERS, TIMEOUT, defaultSystemPrompt, maskKey, normalizeRelayURL, parseArgument, resolveConfig, resolveImageConfig } from "../src/config.mjs";
+import { DEFAULT_ACCOUNT_TEXT, IMAGE_PROVIDERS, TIMEOUT, defaultSystemPrompt, maskKey, normalizeReasoningEffort, normalizeRelayURL, parseArgument, resolveConfig, resolveImageConfig } from "../src/config.mjs";
 import { DEFAULT_COMPOSE_PROMPT } from "../src/compose.mjs";
 import { DEFAULT_VISION_PROMPT } from "../src/vision.mjs";
 import { resolveProviderName } from "../src/providers.mjs";
@@ -58,6 +58,7 @@ test("resolveConfig：默认 Grok，密钥必填，模型名留空用默认值",
 	assert.equal(cfg.system, defaultSystemPrompt(false));
 	assert.equal(cfg.timeout, 60);
 	assert.equal(cfg.maxTokens, undefined);
+	assert.equal(cfg.reasoningEffort, undefined);
 	assert.equal(cfg.policy, undefined);
 	assert.equal(cfg.image, null);
 	assert.equal(cfg.accountText, DEFAULT_ACCOUNT_TEXT);
@@ -115,6 +116,30 @@ test("resolveConfig：超时限定在 10~110 秒，MaxTokens / Policy / SystemPr
 	assert.equal(resolveConfig({ ...base, Policy: "我的节点" }).policy, "我的节点");
 	assert.equal(resolveConfig({ ...base, SystemPrompt: "只说中文" }).system, "只说中文");
 	assert.equal(resolveConfig({ ...base, AccountText: "{provider}" }).accountText, "{provider}");
+});
+
+test("resolveConfig：思考强度留空不带；填了去掉首尾空白、统一小写；不认识的档位也原样带上，由服务商判断", () => {
+	const base = { GrokKey: "k" };
+	for (const empty of [undefined, "", "   "]) assert.equal(resolveConfig({ ...base, ReasoningEffort: empty }).reasoningEffort, undefined, JSON.stringify(empty));
+	for (const level of ["none", "minimal", "low", "medium", "high", "xhigh"]) {
+		assert.equal(resolveConfig({ ...base, ReasoningEffort: level }).reasoningEffort, level);
+		assert.equal(resolveConfig({ ...base, ReasoningEffort: ` ${level.toUpperCase()} ` }).reasoningEffort, level, "大写、两端空白");
+	}
+	assert.equal(resolveConfig({ ...base, ReasoningEffort: "XHigh" }).reasoningEffort, "xhigh");
+	assert.equal(resolveConfig({ ...base, ReasoningEffort: "Max" }).reasoningEffort, "max", "各家档位不同，不在常见档位里的也照样带上");
+	assert.equal(resolveConfig(parseArgument(argString({ GrokKey: "k", ReasoningEffort: "  HIGH  " }))).reasoningEffort, "high", "从模块参数里读出来");
+	assert.equal(normalizeReasoningEffort(" Medium\n"), "medium");
+	assert.equal(normalizeReasoningEffort(undefined), "");
+});
+
+test("resolveConfig：思考强度对内置服务商、中转、自定义服务商都读（Claude 格式在构造请求时才不带）", () => {
+	const effort = { ReasoningEffort: "low" };
+	assert.equal(resolveConfig({ Provider: "gemini", GeminiKey: "k", ...effort }).reasoningEffort, "low");
+	assert.equal(resolveConfig({ Provider: "claude", ClaudeKey: "k", ...effort }).reasoningEffort, "low");
+	assert.equal(resolveConfig({ Provider: "relay", RelayURL: "https://a.com", RelayModel: "m", ...effort }).reasoningEffort, "low");
+	const custom = resolveConfig({ Provider: "custom:ab12cd", CustomIds: "ab12cd", Custom_ab12cd_URL: "https://r.test/v1", Custom_ab12cd_Model: "m", ...effort });
+	assert.deepEqual([custom.ok, custom.reasoningEffort], [true, "low"]);
+	assert.equal(resolveConfig({ Provider: "gemini", ...effort }).ok, false, "配置不完整时照样报错，不受思考强度影响");
 });
 
 test("画图配置：留空就是不画；各家的默认模型和额外参数；用的是对应那一家的密钥", () => {
