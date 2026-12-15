@@ -47,7 +47,9 @@ export const PROVIDERS = {
 		model: "gemini-2.5-flash",
 		vision: true,
 		site: "https://gemini.google.com",
-		image: { model: "imagen-3.0-generate-002", body: () => ({ response_format: "b64_json" }) },
+		// imagen-* 走 OpenAI 兼容的 /images/generations（谷歌转成 Imagen 的 predict）；
+		// 其余（gemini-nano-banana-*、gemini-*-image）只支持 generateContent，由 src/image.mjs 走谷歌原生接口，不需要额外参数
+		image: { model: "gemini-nano-banana-3", body: model => (/^(?:models\/)?imagen/i.test(model) ? { response_format: "b64_json" } : {}) },
 	},
 	deepseek: { label: "DeepSeek", arg: "DeepSeek", format: "openai", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat", vision: false, site: "https://chat.deepseek.com" },
 	// 地址、格式、模型名都由用户在模块参数里填

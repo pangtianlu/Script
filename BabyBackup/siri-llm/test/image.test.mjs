@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { surge } from "./surge-global.mjs";
 import { bytesToBase64 } from "../src/bytes.mjs";
 import { IMAGE_HOST, IMAGE_PATH } from "../src/constants.mjs";
-import { MAX_IMAGE_BYTES, buildImageRequest, generateImage, inspectImage, parseImageResponse, publishImage } from "../src/image.mjs";
+import { MAX_IMAGE_BYTES, buildGeminiImageRequest, buildImageRequest, generateImage, inspectImage, parseGeminiImageResponse, parseImageResponse, publishImage, usesGeminiNative } from "../src/image.mjs";
 import { loadImage } from "../src/state.mjs";
 import { fakeJpeg, fakePng, startFakeProvider } from "./helpers.mjs";
 
@@ -83,6 +83,56 @@ test("generateImage：下载失败、上游报错、连不上、返回空图片�
 	await assert.rejects(generateImage(imageCfg(`${bad.url}/v1`), "p", { timeout: 5 }), /上游返回 401：密钥无效/);
 	await assert.rejects(generateImage(imageCfg(`${empty.url}/v1`), "p", { timeout: 5 }), /返回的图片是空的/);
 	await assert.rejects(generateImage(imageCfg("http://127.0.0.1:1/v1"), "p", { timeout: 5 }), /连不上画图服务/);
+});
+
+const geminiCfg = (baseURL, model = "gemini-nano-banana-3") => ({ ok: true, provider: "gemini", label: "Gemini", baseURL, key: "k-gem", model, extra: {} });
+
+test("Gemini 画图：非 imagen 模型走原生 generateContent（地址去掉 /openai，用 x-goog-api-key），imagen 仍走 /images/generations", () => {
+	const base = "https://generativelanguage.googleapis.com/v1beta/openai";
+	assert.equal(usesGeminiNative(geminiCfg(base)), true);
+	assert.equal(usesGeminiNative(geminiCfg(base, "gemini-3-pro-image")), true);
+	assert.equal(usesGeminiNative(geminiCfg(base, "imagen-3.0-generate-002")), false);
+	assert.equal(usesGeminiNative(geminiCfg(base, "models/imagen-4.0-generate-001")), false);
+	assert.equal(usesGeminiNative({ ...geminiCfg(base), provider: "openai" }), false, "别家不受影响");
+
+	const req = buildImageRequest(geminiCfg(base + "/"), "a baby penguin");
+	assert.equal(req.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent");
+	assert.equal(req.headers["x-goog-api-key"], "k-gem");
+	assert.ok(!("Authorization" in req.headers));
+	assert.deepEqual(JSON.parse(req.body), { contents: [{ parts: [{ text: "a baby penguin" }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } });
+	assert.equal(buildGeminiImageRequest(geminiCfg(base, "models/gemini-2.5-flash-image"), "x").url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent");
+	assert.ok(!("x-goog-api-key" in buildGeminiImageRequest({ ...geminiCfg(base), key: "" }, "x").headers));
+
+	const old = buildImageRequest({ ...geminiCfg(base, "imagen-3.0-generate-002"), extra: { response_format: "b64_json" } }, "p");
+	assert.equal(old.url, base + "/images/generations");
+	assert.equal(old.headers.Authorization, "Bearer k-gem");
+});
+
+test("parseGeminiImageResponse：取 inlineData 的 base64（跳过文字块）；各种出错情形都给出中文原因", () => {
+	const ok = { candidates: [{ content: { parts: [{ text: "好的" }, { inlineData: { mimeType: "image/jpeg", data: "QUJD" } }] } }] };
+	assert.deepEqual(parseGeminiImageResponse(200, JSON.stringify(ok)), { b64: "QUJD" });
+	assert.deepEqual(parseGeminiImageResponse(200, JSON.stringify({ candidates: [{ content: { parts: [{ inline_data: { mime_type: "image/png", data: "QUJD" } }] } }] })), { b64: "QUJD" });
+	assert.throws(() => parseGeminiImageResponse(404, JSON.stringify({ error: { message: "model not found" } })), /上游返回 404：model not found/);
+	assert.throws(() => parseGeminiImageResponse(200, JSON.stringify({ promptFeedback: { blockReason: "SAFETY" } })), /提示词被拦截（SAFETY）/);
+	assert.throws(() => parseGeminiImageResponse(200, JSON.stringify({ candidates: [{ finishReason: "IMAGE_SAFETY" }] })), /上游没有返回图片（IMAGE_SAFETY）/);
+	assert.throws(() => parseGeminiImageResponse(200, JSON.stringify({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "我只能用文字回答" }] } }] })), /上游没有返回图片。模型说：我只能用文字回答/);
+	assert.throws(() => parseGeminiImageResponse(200, JSON.stringify({ candidates: [] })), /上游没有返回图片/);
+	assert.throws(() => parseGeminiImageResponse(200, "<html>"), /上游返回的不是 JSON/);
+});
+
+test("generateImage：Gemini 非 imagen 模型，请求发到 generateContent，返回的 inlineData 变成图片字节", async t => {
+	const jpeg = fakeJpeg(640, 480);
+	const up = await startFakeProvider({ other: () => ({ body: { candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/jpeg", data: bytesToBase64(jpeg) } }] } }] } }) });
+	t.after(() => up.close());
+	surge.reset();
+	const bytes = await generateImage(geminiCfg(`${up.url}/v1beta/openai`), "a penguin", { timeout: 5, policy: "代理组" });
+	assert.deepEqual([...bytes], [...jpeg]);
+	assert.equal(up.requests[0].url, "/v1beta/models/gemini-nano-banana-3:generateContent");
+	assert.equal(up.requests[0].body.contents[0].parts[0].text, "a penguin");
+	assert.equal(surge.calls[0].policy, "代理组");
+	const bad = await startFakeProvider({ other: () => ({ status: 400, body: { error: { message: "API key not valid" } } }) });
+	t.after(() => bad.close());
+	await assert.rejects(generateImage(geminiCfg(`${bad.url}/v1beta/openai`), "p", { timeout: 5 }), /上游返回 400：API key not valid/);
 });
 
 test("publishImage：存进本地存储，地址在千问图片的主机名下，尺寸来自图片本身", () => {

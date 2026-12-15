@@ -149,7 +149,7 @@ Surge、Loon、Quantumult X、Stash 通用：把 Siri 的通用问答和画图�
 | --- | --- | --- |
 | `grok` | `grok-2-image` | `GrokKey` |
 | `openai` | `gpt-image-1`（自动要求 JPEG，体积小） | `OpenAIKey` |
-| `gemini` | `imagen-3.0-generate-002` | `GeminiKey` |
+| `gemini` | `gemini-nano-banana-3`（走谷歌原生 generateContent；`imagen-*` 模型仍走 OpenAI 兼容的 /images/generations） | `GeminiKey` |
 | `relay` | 必须填 `ImageModel` | `RelayKey`，地址用 `RelayURL` |
 
 - 对话模型要支持工具调用（这几家的官方接口都支持，中转要看它背后接的模型）。不支持时，脚本会去掉工具再试一次，这时只能聊天、不能画图。
